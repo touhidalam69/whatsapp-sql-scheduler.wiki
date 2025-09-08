@@ -1,189 +1,104 @@
+**WhatsApp SQL Scheduler** is a Node.js application that automates sending and receiving WhatsApp messages using a **Microsoft SQL Server** database for scheduling and logging. The project uses `whatsapp-web.js` + Puppeteer to interact with WhatsApp Web and is production-ready with webpack + PM2. (See README.)
 
-# 🏠 Home
+## Features
+- Scheduled messaging driven by SQL Server tables.
+- Attachment support (files encoded/stored or referenced).
+- Configurable business hours and polling interval.
+- Automated replies and incoming message logging.
+- Structured logging (`combined.log`, `error.log`) and graceful shutdown.
 
-**WhatsApp SQL Scheduler** is a Node.js-based automation tool that allows you to **schedule WhatsApp messages directly from an SQL database**.  
-It uses **Puppeteer** to interact with [web.whatsapp.com](https://web.whatsapp.com/) and supports flexible scheduling, logging, and error handling.
-
----
-
-## ✨ Features
-- ⏰ Schedule WhatsApp messages from SQL queries  
-- 🤖 Automate with Puppeteer (headless browser)  
-- 📝 Send both text and media messages  
-- 📊 Logging & error tracking  
-- ⚡ Run in production with **PM2**  
-- 🗄️ Database-driven control for businesses  
-
----
-
-## 📂 Quick Links
-- [Getting Started](./Getting-Started)  
-- [Configuration](./Configuration)  
-- [Database Schema](./Database-Schema)  
-- [Usage Examples](./Usage-Examples)  
-- [Troubleshooting](./Troubleshooting)  
-- [Contributing](./Contributing)  
+## Quick links
+- Getting Started
+- Configuration
+- Database Schema
+- Usage Examples
+- Troubleshooting
+- Contributing
+- Security
 
 ---
+## Getting Started (high level)
+**Prerequisites**
+- Node.js (v14 or higher recommended). Refer to README. citeturn7view0
+- Microsoft SQL Server (this project targets SQL Server). citeturn7view0
+- Chrome/Chromium (for Puppeteer).
 
-# 🚀 Getting Started
-
-<details>
-  <summary><b>🔧 Prerequisites</b></summary>
-
-- Node.js **v16+**  
-- PostgreSQL / SQL Server  
-- Google Chrome / Chromium  
-</details>
-
----
-
-## ⚡ Installation
+**Install & run**
 ```bash
 git clone https://github.com/touhidalam69/whatsapp-sql-scheduler.git
 cd whatsapp-sql-scheduler
 npm install
+npm start         # development
+npm run build     # production bundle
 ```
 
----
-
-## ▶️ Run in Development
-```bash
-npm run dev
-```
+For production run with PM2 (ecosystem.config.js provided). See README. citeturn7view0
 
 ---
-
-## 🏗️ Run in Production (PM2)
-```bash
-npm install -g pm2
-pm2 start src/index.js --name whatsapp-scheduler
-pm2 logs whatsapp-scheduler
-```
-
----
-
-# ⚙️ Configuration
-
-All environment variables are stored in `.env`.
-
-```ini
-DB_HOST=localhost
-DB_PORT=5432
-DB_USER=youruser
-DB_PASS=yourpass
-DB_NAME=whatsapp_scheduler
-
-WHATSAPP_SESSION=session.json
-MESSAGE_INTERVAL=15000
-MAX_RETRY=3
-```
+## Configuration (.env)
+The repo contains an `.env.example` with Microsoft SQL Server keys and runtime settings. Key names (as in `.env.example`):
+- `DB_SERVER` — SQL Server hostname / instance
+- `DB_USER` — DB user
+- `DB_PASSWORD` — DB password
+- `DB_DATABASE` — DB name
+- `POLLING_INTERVAL_MS` — how often the app checks for pending messages
+- `MESSAGE_BATCH_SIZE` — how many messages to process per batch
+- `WORK_HOUR_START`, `WORK_HOUR_END` — allowed sending window (24h)
+- `DEFAULT_REPLY_MESSAGE` — bot's automatic reply text
+- `PUPPETEER_HEADLESS` — true/false for debug mode
+(See `.env.example` in the repository.) citeturn7view3
 
 ---
+## Database Schema (from `src/db/database_schema.sql`)
+The application uses two main tables. I inspected `src/db/database_schema.sql` and summarised the schema below. citeturn6view0
 
-<table>
-  <tr><th>Key</th><th>Description</th></tr>
-  <tr><td><code>DB_*</code></td><td>Database connection</td></tr>
-  <tr><td><code>WHATSAPP_SESSION</code></td><td>Path to session file (avoids QR scan each time)</td></tr>
-  <tr><td><code>MESSAGE_INTERVAL</code></td><td>Delay between messages (ms)</td></tr>
-  <tr><td><code>MAX_RETRY</code></td><td>Retry attempts on failure</td></tr>
-</table>
+### 1) `dbo.WP_MessgeSchedule` (outgoing messages / scheduler)
+Columns (important ones):
+- `ScheduleId` — `INT` IDENTITY starting at 10000000 (Primary Key)
+- `ScheduleDate` — `DATETIME` NOT NULL (when to send)
+- `WhatsappNo` — `NVARCHAR(50)` NULL (recipient; commonly `1234567890@c.us`)
+- `MessageText` — `NVARCHAR(MAX)` NULL (text body)
+- `FileName` — `NVARCHAR(500)` NULL (file name — default present in schema)
+- `Attachment` — `NVARCHAR(MAX)` NULL (base64 or attachment data reference)
+- `ScheduleBy` — `NVARCHAR(50)` NOT NULL (who scheduled it)
+- `EntryDate` — `DATETIME` NOT NULL (when record was created)
+- `DeliveryStatus` — `TINYINT` NOT NULL (0 = Pending, 1 = Success, 2 = Failed / Not Registered)
+- `DeliveryDate` — `DATETIME` NULL (when delivered)
+- `Status` — `NVARCHAR(1000)` NULL (human-friendly status/message)
+
+Notes:
+- The SQL defines a default constraint on `FileName` (e.g., `testfile.pdf`) and creates a nonclustered index `IX_WP_MessgeSchedule_ForSending` on `(DeliveryStatus, ScheduleDate)` to speed up lookups for pending messages. citeturn6view0
+
+### 2) `dbo.WP_IncomingMessages` (incoming messages log)
+Columns:
+- `IncomingId` — `INT` IDENTITY(1,1) PRIMARY KEY
+- `ReceivedAt` — `DATETIME` NOT NULL DEFAULT GETDATE()
+- `WhatsappNo` — `NVARCHAR(50)` NOT NULL (sender)
+- `MessageBody` — `NVARCHAR(MAX)` NULL
+
+These two tables are what the application polls and writes to during runtime. citeturn6view0
 
 ---
+## Usage Examples (SQL Server-style)
 
-# 🗄️ Database Schema
-
-## ✅ Messages Table
-<table>
-  <tr><th>Column</th><th>Type</th><th>Description</th></tr>
-  <tr><td>id</td><td>INT PK</td><td>Auto-increment message ID</td></tr>
-  <tr><td>phone</td><td>VARCHAR</td><td>Recipient phone number (with country code)</td></tr>
-  <tr><td>message</td><td>TEXT</td><td>Message content</td></tr>
-  <tr><td>status</td><td>VARCHAR</td><td><code>pending</code>, <code>sent</code>, <code>failed</code></td></tr>
-  <tr><td>scheduled_at</td><td>TIMESTAMP</td><td>When the message should be sent</td></tr>
-  <tr><td>sent_at</td><td>TIMESTAMP</td><td>Actual sent time</td></tr>
-  <tr><td>retry_count</td><td>INT</td><td>Retries attempted</td></tr>
-</table>
-
----
-
-## ✅ Message Log Table
-Keeps track of sent messages & errors. Useful for **debugging**.
-
----
-
-# 📲 Usage Examples
-
-## 🔹 Send Text
+**Insert a scheduled text message (example):**
 ```sql
-INSERT INTO messages (phone, message, status, scheduled_at)
-VALUES ('+8801712345678', 'Hello from SQL Scheduler!', 'pending', NOW() + INTERVAL '5 minutes');
+INSERT INTO dbo.WP_MessgeSchedule
+(ScheduleDate, WhatsappNo, MessageText, ScheduleBy, EntryDate, DeliveryStatus)
+VALUES (DATEADD(MINUTE, 5, GETDATE()), '8801712345678@c.us', 'Hello from SQL Scheduler!', 'system', GETDATE(), 0);
 ```
+> Note: `DeliveryStatus = 0` means pending. The app updates `DeliveryStatus` to `1` on success and `2` on failed/not-registered.
+
+**Log an incoming message (the app does this automatically):**
+The `WP_IncomingMessages` table stores incoming messages; you usually don't need to insert here manually unless simulating.
 
 ---
-
-## 🔹 Send Media
-```sql
-INSERT INTO messages (phone, message, file_path, status, scheduled_at)
-VALUES ('+8801712345678', 'Check the attached file.', '/files/report.pdf', 'pending', NOW());
-```
+## Troubleshooting (high level)
+- **QR Authentication / session:** On first run a QR appears in terminal. Scan it and the session is saved (the README mentions `.wwebjs_auth` behavior). After first authentication you can run headless using saved session. citeturn7view0
+- **Puppeteer timeouts / `net::ERR_CONNECTION_TIMED_OUT`:** Ensure network connectivity, allow higher launch timeout or run in non-headless mode for debugging (`PUPPETEER_HEADLESS=false` in `.env`). See logs (`error.log`) for details.
+- **Messages not sending:** Verify `WP_MessgeSchedule.DeliveryStatus` (should be `0` for pending), ensure `WhatsappNo` formatting is correct (include `@c.us` if required by your setup), and ensure the app is running and logged into WhatsApp web.
 
 ---
-
-# 🛠️ Troubleshooting
-
-<details>
-  <summary><b>❌ Puppeteer Timeout</b></summary>
-
-Error:
-```
-net::ERR_CONNECTION_TIMED_OUT at https://web.whatsapp.com/
-```
-
-✅ Fix:  
-- Check internet connection  
-- Increase Puppeteer launch timeout:
-```js
-puppeteer.launch({ timeout: 60000 });
-```
-</details>
-
----
-
-<details>
-  <summary><b>❌ QR Code Not Showing</b></summary>
-
-- Delete `session.json`  
-- Restart the app  
-- Re-scan QR code  
-</details>
-
----
-
-<details>
-  <summary><b>❌ Messages Not Sending</b></summary>
-
-- Ensure status is `pending` in DB  
-- WhatsApp Web must be logged in  
-- Use correct country code (`+880` for BD, etc.)  
-</details>
-
----
-
-# 🤝 Contributing
-
-We welcome contributions!  
-
-1. Fork the repo  
-2. Create a feature branch  
-3. Commit & push  
-4. Submit a Pull Request  
-
-See [CONTRIBUTING.md](../blob/main/CONTRIBUTING.md).  
-
----
-
-# 🔒 Security Policy
-
-- Report vulnerabilities via GitHub Security tab or email  
-- See [SECURITY.md](../blob/main/SECURITY.md)  
+## Contributing & Security
+- Follow `CONTRIBUTING.md` for PR workflow and issue reporting. citeturn7view1
+- Use the repository Security tab or the channel described in `SECURITY.md` to report vulnerabilities.
